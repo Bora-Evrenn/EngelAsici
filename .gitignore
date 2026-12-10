@@ -1,0 +1,16 @@
+# Derleme çıktıları
+build/
+*.exe
+*.pdb
+*.obj
+*.eski-*.exe
+
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo
+
+# Geçici dosyalar
+*.tmp
+*.log
+ekran.png
