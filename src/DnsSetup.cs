@@ -851,8 +851,8 @@ namespace EngelAsici
                 "  }\n" +
                 "  $s6 = (Get-DnsClientServerAddress -InterfaceAlias $nic -AddressFamily IPv6 -ErrorAction SilentlyContinue).ServerAddresses\n" +
                 "  if ($s6 -and ($s6 | Where-Object { $_ -match '^(127\\.|::1)' })) {\n" +
-                "    try { Set-DnsClientServerAddress -InterfaceAlias $nic -ResetServerAddresses -ErrorAction Stop }\n" +
-                "    catch { }\n" +
+                "    try { Set-DnsClientServerAddress -InterfaceAlias $nic -ResetServerAddresses -ErrorAction Stop; Write-Output ('RESET: ' + $nic) }\n" +
+                "    catch { Write-Output ('FAIL: ' + $nic + ' - ' + $_.Exception.Message) }\n" +
                 "  }\n" +
                 "}\n";
 

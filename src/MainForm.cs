@@ -100,8 +100,13 @@ namespace EngelAsici
 
             Thread worker = new Thread(delegate()
             {
+                // Bakım, koruma açma/kapama ile AYNI ANDA çalışmasın: eskiden bakım sürerken
+                // "Başlat"a basılınca bakım, yeni yazılan DNS ayarını ve yedeği siliyordu.
+                Monitor.Enter(_stopLock);
                 try
                 {
+                    if (_closing) return;
+
                     // 1) Portları tutan eski EngelAsici süreçleri
                     Stopwatch m = Stopwatch.StartNew();
                     string guardMessage;
@@ -133,6 +138,7 @@ namespace EngelAsici
                 {
                     Log.Debug("Başlangıç bakımı hatası: {0}", ex.Message);
                 }
+                finally { Monitor.Exit(_stopLock); }
             });
             worker.IsBackground = true;
             worker.Start();
@@ -602,6 +608,16 @@ namespace EngelAsici
 
         private void StartProtection()
         {
+            lock (_stopLock)
+            {
+                if (_closing) return;
+                Guard.EnsureRunning();      // süreç zorla kapatılırsa ayarları geri alır
+                StartProtectionCore();
+            }
+        }
+
+        private void StartProtectionCore()
+        {
             Stopwatch phase = Stopwatch.StartNew();
 
             // Portları tutan CANLI eski süreçleri kapat. (Orphan soketler öldürülemez;
@@ -757,7 +773,9 @@ namespace EngelAsici
             worker.Start();
         }
 
+        // Açma, kapama, bakım ve sağlık kontrolü bu kilitle sıraya girer.
         private readonly object _stopLock = new object();
+        private volatile bool _closing;
 
         private void StopProtection()
         {
@@ -992,6 +1010,7 @@ namespace EngelAsici
         {
             if (_busy) return;
             if ((DateTime.UtcNow - _lastWatchdog).TotalSeconds < 20) return;
+            if (!Monitor.TryEnter(_stopLock)) return;      // açma/kapama/bakım sürüyor
             _lastWatchdog = DateTime.UtcNow;
 
             try
@@ -1066,6 +1085,7 @@ namespace EngelAsici
             {
                 Log.Debug("Sağlık kontrolü hatası: {0}", ex.Message);
             }
+            finally { Monitor.Exit(_stopLock); }
         }
 
         private void UpdateStats()
@@ -1093,8 +1113,15 @@ namespace EngelAsici
         {
             base.OnFormClosing(e);
 
+            // Koruma AÇILIRKEN kapatılırsa StopProtection kilitte bekler, sonra tam geri alır.
+            // (Eskiden hiçbir şey yapmadan çıkıyor, DNS 127.0.0.1'de kalıyordu.)
+            _closing = true;
             try { _timer.Stop(); } catch { }
             try { StopProtection(); } catch { }
+
+            // Son güvence: önceki oturumdan kalan ayar varsa onu da geri al
+            try { SystemProxy.ClearDeadLoopback(); } catch { }
+            try { DnsSetup.HealStaleDns(); } catch { }
 
             Log.Message -= OnLogMessage;
         }

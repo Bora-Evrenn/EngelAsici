@@ -625,7 +625,8 @@ namespace EngelAsici
             {
                 isp = ResolveUpstream(host, 900);          // kısa süre: bağlantı beklemesin
 
-                if (isp == null || isp.Length == 0)
+                // Boş yanıt ("kayıt yok") modemin bozuk olduğunu göstermez; null = yanıt gelmedi
+                if (isp == null)
                 {
                     // Modem DNS'i yanıt vermedi → 10 sn DoH kullan (uzun süre kapatma: CDN edge bozulur)
                     _ispDownUntil = DateTime.UtcNow.AddSeconds(10);
@@ -645,7 +646,10 @@ namespace EngelAsici
             else
             {
                 IPAddress[] doh = Doh.ResolveCached(host);
-                result = (doh != null && doh.Length > 0) ? doh : (isp != null ? isp : new IPAddress[0]);
+                // ISP'nin engel adresi ASLA kullanılmaz ve önbelleğe alınmaz: eskiden DoH bir an
+                // yanıt vermeyince sahte IP 5 dk saklanıyor, Discord o süre boyunca bağlanamıyordu.
+                result = (doh != null && doh.Length > 0) ? doh
+                       : (isp != null && !HasBlockAddress(isp) ? isp : new IPAddress[0]);
 
                 // Hiçbiri olmadıysa kısa bir bekleme sonrası bir kez daha dene
                 // (arka plandaki prefetch tamamlanmış olabilir) → bağlantı hemen düşmesin
@@ -693,6 +697,35 @@ namespace EngelAsici
             });
         }
 
+        /// <summary>Çözümleme önbelleklerini boşaltır (koruma açılıp kapanırken, ağ değişince).</summary>
+        public static void ClearCaches()
+        {
+            lock (BestLock) BestCache.Clear();
+            lock (AnswerLock) AnswerCache.Clear();
+            _ispDownUntil = DateTime.MinValue;
+        }
+
+        /// <summary>Tek adın kaydını unutur (bağlanılamayan adres yeniden çözülsün).</summary>
+        public static void Forget(string host)
+        {
+            lock (BestLock) BestCache.Remove(host);
+            Doh.Forget(host);
+        }
+
+        /// <summary>Kesin engel/geçersiz adres var mı? (özel ağ adresleri buna dahil değil)</summary>
+        public static bool HasBlockAddress(IPAddress[] ips)
+        {
+            if (ips == null) return false;
+            foreach (IPAddress ip in ips)
+            {
+                if (ip == null || ip.AddressFamily != AddressFamily.InterNetwork) continue;
+                byte[] b = ip.GetAddressBytes();
+                if (b[0] == 0 || b[0] == 127) return true;
+                if (b[0] == 195 && b[1] == 175 && b[2] == 254) return true;   // TTNet engel sayfası
+            }
+            return false;
+        }
+
         private static readonly HashSet<string> _prefetching =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -716,7 +749,7 @@ namespace EngelAsici
             return false;
         }
 
-        /// <summary>Upstream (modem/ISP) DNS'ten A kaydı isteyip ayrıştırır.</summary>
+        /// <summary>Upstream (modem/ISP) DNS'ten A kaydı ister. Yanıt gelmezse null, kayıt yoksa boş.</summary>
         public static IPAddress[] ResolveUpstream(string host, int timeoutMs)
         {
             string upstream = DnsSetup.GetUpstreamServer();
@@ -743,7 +776,7 @@ namespace EngelAsici
                     return ParseAnswers(response, 1);
                 }
             }
-            catch { return new IPAddress[0]; }
+            catch { return null; }
         }
 
         private static IPAddress[] ParseAnswers(byte[] response, int qtype)
@@ -880,6 +913,7 @@ namespace EngelAsici
                         byte[] response = client.Receive(ref remote);
                         if (response != null && response.Length > 12)
                         {
+                            if (HasBlockAddress(ParseAnswers(response, 1))) continue;   // ISP engel yanıtı
                             _lastGoodUpstream = upstream;
                             return response;
                         }

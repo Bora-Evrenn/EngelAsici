@@ -63,12 +63,20 @@ namespace EngelAsici
         }
 
         /// <summary>Yalnızca henüz yedek yoksa yazar (orijinal ayarlar korunur).</summary>
-        public static void EnsureBackup()
+        public static void EnsureBackup(string ownServer)
         {
             try
             {
                 if (File.Exists(BackupPath)) return;
                 Snapshot s = Capture();
+
+                // Çökmeden kalan KENDİ adresimizi "özgün ayar" diye yedekleme: kapanışta ölü
+                // proxy geri yüklenir ve internet tamamen giderdi.
+                if (string.Equals(s.ProxyServer, ownServer, StringComparison.OrdinalIgnoreCase))
+                {
+                    s.ProxyEnable = false;
+                    s.ProxyServer = null;
+                }
                 File.WriteAllText(BackupPath, new JavaScriptSerializer().Serialize(s), Encoding.UTF8);
                 Log.Info("Sistem proxy ayarları yedeklendi: {0}", BackupPath);
             }
@@ -94,7 +102,7 @@ namespace EngelAsici
         /// <summary>Sistem proxy'sini verilen sunucuya yönlendirir.</summary>
         public static void Apply(string server, string bypass)
         {
-            EnsureBackup();
+            EnsureBackup(server);
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
             {
                 if (k == null) throw new InvalidOperationException("Internet Settings anahtarı açılamadı.");
@@ -113,9 +121,12 @@ namespace EngelAsici
             Snapshot s = LoadBackup();
             if (s == null)
             {
-                // Yedek yoksa kullanıcının mevcut ayarlarına dokunma.
-                Notify();
-                Log.Info("Proxy yedeği bulunamadı; sistem ayarlarına dokunulmadı.");
+                // Yedek yoksa kullanıcının ayarlarına dokunma; yalnızca ölü yerel proxy'yi kapat.
+                if (!ClearDeadLoopback())
+                {
+                    Notify();
+                    Log.Info("Proxy yedeği bulunamadı; sistem ayarlarına dokunulmadı.");
+                }
                 return;
             }
 
@@ -133,6 +144,15 @@ namespace EngelAsici
             Notify();
             try { File.Delete(BackupPath); } catch { }
             Log.Info("Sistem proxy ayarları geri yüklendi.");
+            ClearDeadLoopback();
+        }
+
+        /// <summary>Sistem proxy'si dinlenmeyen yerel bir porta işaret ediyorsa kapatır.</summary>
+        public static bool ClearDeadLoopback()
+        {
+            int port = GetLoopbackProxyPort();
+            if (port <= 0 || NetUtil.PortIsOpen("127.0.0.1", port, 700)) return false;
+            return ClearIfLoopback(port);
         }
 
         /// <summary>

@@ -252,6 +252,7 @@ namespace EngelAsici
                 if (upstream == null)
                 {
                     Interlocked.Increment(ref _failed);
+                    NetUtil.Forget(host);
                     WarnThrottled("conn:" + host, "Tünel: {0}:{1} bağlantısı kurulamadı: {2}",
                         host, port, error != null ? error.Message : "-");
                     return;

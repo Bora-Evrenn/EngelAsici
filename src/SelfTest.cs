@@ -48,6 +48,7 @@ namespace EngelAsici
             Run("14. Speedtest (:8080) tüneli", TestSpeedPort8080);
             Run("15. Boşta bekleyen bağlantı kopmaz (12 sn, proxy)", TestIdleConnectionSurvives);
             Run("16. Seçici DNS yönlendirme + canlılık sondası", TestSelectiveHijack);
+            Run("17. Var olmayan ad, diğer adları düşürmez; engel adresi kullanılmaz (internet)", TestNoPoisonFallback);
 
             Console.WriteLine();
             Console.WriteLine("=== Sonuç: {0} başarılı, {1} başarısız ===", _passed, _failed);
@@ -1072,6 +1073,28 @@ namespace EngelAsici
 
         /// Windows DNS önbelleğindeki 195.175.254.x gibi cevaplar kullanılmamalı.
         /// </summary>
+        private static bool TestNoPoisonFallback()
+        {
+            bool definitive;
+            if (Doh.ParseAnswers("{\"Status\":3}", out definitive).Length != 0 || !definitive) return false;
+            Doh.ParseAnswers("{\"Status\":2}", out definitive);
+            if (definitive) return false;                       // SERVFAIL kesin yanıt değildir
+
+            if (!DnsServer.HasBlockAddress(new IPAddress[] { IPAddress.Parse("195.175.254.2") })) return false;
+            if (DnsServer.HasBlockAddress(new IPAddress[] { IPAddress.Parse("192.168.1.5") })) return false;
+
+            NetUtil.ClearCache();
+            Doh.ClearCache();
+            for (int i = 0; i < 5; i++)
+            {
+                DnsServer.ResolveBest("yok-" + Guid.NewGuid().ToString("N") + ".com");
+                IPAddress[] ips = DnsServer.ResolveBest("gateway.discord.gg");
+                if (ips.Length == 0 || DnsServer.HasBlockAddress(ips)) return false;
+                NetUtil.Forget("gateway.discord.gg");
+            }
+            return true;
+        }
+
         private static bool TestDohPriority()
         {
             NetUtil.ClearCache();

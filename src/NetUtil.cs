@@ -63,6 +63,15 @@ namespace EngelAsici
         public static void ClearCache()
         {
             lock (Sync) Cache.Clear();
+            DnsServer.ClearCaches();
+        }
+
+        /// <summary>Bağlanılamayan adın kayıtlarını siler; sonraki deneme yeniden çözer.</summary>
+        public static void Forget(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return;
+            lock (Sync) Cache.Remove(host);
+            DnsServer.Forget(host);
         }
 
         public static bool TryParseIp(string host, out IPAddress ip)
@@ -180,6 +189,7 @@ namespace EngelAsici
             IPAddress[] raw;
             try { raw = Dns.GetHostAddresses(host); }
             catch { raw = new IPAddress[0]; }
+            if (DnsServer.HasBlockAddress(RemoveLoopback(raw))) return new IPAddress[0];   // ISP engel yanıtı
             return Filter(raw);
         }
 
@@ -281,6 +291,7 @@ namespace EngelAsici
                 }
             }
 
+            Forget(host);       // ölü adres önbellekte kalıp dakikalarca yeniden denenmesin
             if (last != null) throw last;
             throw new SocketException((int)SocketError.HostUnreachable);
         }

@@ -136,6 +136,10 @@ namespace EngelAsici
                     RunGui(true);
                     return;
 
+                case "guard":
+                    Guard.Run(args.Length > 1 ? args[1] : null);
+                    return;
+
                 case "stop":
                 case "durdur":
                     Environment.ExitCode = StopRunningInstance() ? 0 : 1;

@@ -24,8 +24,9 @@ namespace EngelAsici
         {
             new Endpoint { Url = "https://1.1.1.1/dns-query", HostHeader = "cloudflare-dns.com" },
             new Endpoint { Url = "https://cloudflare-dns.com/dns-query", HostHeader = null },
-            new Endpoint { Url = "https://dns.google/dns-query", HostHeader = null },
-            new Endpoint { Url = "https://8.8.8.8/dns-query", HostHeader = "dns.google" }
+            new Endpoint { Url = "https://dns.google/resolve", HostHeader = null },
+            // Google'ın JSON API'si /resolve'dur; /dns-query yalnızca tel formatı kabul eder (400 döner)
+            new Endpoint { Url = "https://8.8.8.8/resolve", HostHeader = "dns.google" }
         };
 
         static Doh()
@@ -78,7 +79,8 @@ namespace EngelAsici
                     return new IPAddress[0];
             }
 
-            IPAddress[] addresses = Resolve(host);
+            bool definitive;
+            IPAddress[] addresses = Resolve(host, out definitive);
 
             lock (CacheLock)
             {
@@ -95,13 +97,21 @@ namespace EngelAsici
                     };
                     NegativeCache.Remove(host);
                 }
-                else
+                else if (definitive)
                 {
+                    // Yalnızca sunucu "kayıt yok" dediyse. Geçici ağ hatasını 60 sn "yok" saymak,
+                    // çalışan siteleri (claude.ai, gateway.discord.gg) bir dakika kesiyordu.
                     NegativeCache[host] = DateTime.UtcNow.AddSeconds(60);
                 }
             }
 
             return addresses;
+        }
+
+        /// <summary>Tek adın kaydını unutur (bağlanılamayan adres yeniden çözülsün).</summary>
+        public static void Forget(string host)
+        {
+            lock (CacheLock) { Cache.Remove(host); NegativeCache.Remove(host); }
         }
 
         public static void ClearCache()
@@ -119,6 +129,14 @@ namespace EngelAsici
 
         public static IPAddress[] Resolve(string host)
         {
+            bool definitive;
+            return Resolve(host, out definitive);
+        }
+
+        /// <param name="definitive">Sunucu kesin yanıt verdi mi? (kayıt yok / NXDOMAIN dahil)</param>
+        private static IPAddress[] Resolve(string host, out bool definitive)
+        {
+            definitive = false;
             lock (CacheLock)
             {
                 if (DateTime.UtcNow < _globalBlockUntil) return new IPAddress[0];
@@ -140,11 +158,13 @@ namespace EngelAsici
 
                 try
                 {
-                    IPAddress[] ips = Query(ep, host);
-                    if (ips.Length > 0)
+                    IPAddress[] ips = Query(ep, host, out definitive);
+                    if (ips.Length > 0 || definitive)
                     {
+                        // "Kayıt yok" da geçerli yanıttır: diğer uçları denemek ve tüm DoH'u
+                        // 500 ms kapatmak, o sırada açılan BAŞKA siteleri de düşürüyordu.
                         lock (CacheLock) _lastGoodEndpoint = index;
-                        Log.Debug("DoH {0}: {1} -> {2}", ep.Url, host, ips[0]);
+                        Log.Debug("DoH {0}: {1} -> {2}", ep.Url, host, ips.Length > 0 ? ips[0].ToString() : "kayıt yok");
                         return ips;
                     }
                 }
@@ -252,7 +272,7 @@ namespace EngelAsici
 
         private static void _prefetchingAdd(string host) { _prefetching.Add(host); }
 
-        private static IPAddress[] Query(Endpoint ep, string host)
+        private static IPAddress[] Query(Endpoint ep, string host, out bool definitive)
         {
             string url = ep.Url + "?name=" + Uri.EscapeDataString(host) + "&type=A";
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
@@ -268,12 +288,13 @@ namespace EngelAsici
             using (System.IO.Stream s = resp.GetResponseStream())
             using (System.IO.StreamReader r = new System.IO.StreamReader(s, Encoding.UTF8))
             {
-                return ParseAnswers(r.ReadToEnd());
+                return ParseAnswers(r.ReadToEnd(), out definitive);
             }
         }
 
-        private static IPAddress[] ParseAnswers(string json)
+        internal static IPAddress[] ParseAnswers(string json, out bool definitive)
         {
+            definitive = false;
             List<IPAddress> ips = new List<IPAddress>();
             if (string.IsNullOrEmpty(json)) return ips.ToArray();
 
@@ -287,6 +308,13 @@ namespace EngelAsici
                 return ips.ToArray();
             }
             if (root == null) return ips.ToArray();
+
+            object statusObj;
+            if (root.TryGetValue("Status", out statusObj))
+            {
+                string status = Convert.ToString(statusObj);
+                definitive = status == "0" || status == "3";      // NOERROR / NXDOMAIN
+            }
 
             object answerObj;
             if (!root.TryGetValue("Answer", out answerObj)) return ips.ToArray();
