@@ -86,7 +86,7 @@ namespace EngelAsici
         }
 
         /// <summary>
-        /// Çalışan Discord'u kapatıp <paramref name="proxyUrl"/> ile yeniden başlatır.
+        /// Çalışan Discord'u kapatıp <paramref name="proxyUrl"/> ile (boşsa parametresiz) yeniden başlatır.
         /// Parametreler yalnızca ilk açılışta okunduğu için yeniden başlatma zorunludur.
         /// </summary>
         public static string LaunchWithProxy(string proxyUrl, out bool success)
@@ -106,7 +106,7 @@ namespace EngelAsici
 
             try
             {
-                string args = "--proxy-server=" + proxyUrl;
+                string args = string.IsNullOrEmpty(proxyUrl) ? "" : "--proxy-server=" + proxyUrl;
                 string cwd = Path.GetDirectoryName(chosen.ExePath);
 
                 // Yönetici olarak çalışıyorsak Discord'u NORMAL kullanıcı olarak başlat
@@ -127,8 +127,8 @@ namespace EngelAsici
                     ? string.Format(" Eski {0} süreç kapatıldı.", closed)
                     : string.Empty;
 
-                return string.Format("{0} proxy ile başlatıldı -> {1}.{2}",
-                    chosen.Name, proxyUrl, extra);
+                return string.Format("{0} başlatıldı{1}.{2}", chosen.Name,
+                    string.IsNullOrEmpty(proxyUrl) ? "" : " (proxy: " + proxyUrl + ")", extra);
             }
             catch (Exception ex)
             {

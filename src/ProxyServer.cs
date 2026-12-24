@@ -354,6 +354,16 @@ namespace EngelAsici
             string method = parts[0].ToUpperInvariant();
             string target = parts[1];
 
+            if (method == "GET" && target.Split('?')[0] == Pac.Path)
+            {
+                byte[] pac = Encoding.ASCII.GetBytes(Pac.Build(_cfg));
+                WriteAll(ns, Combine(Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n" +
+                    "Cache-Control: no-store\r\nContent-Length: " + pac.Length +
+                    "\r\nConnection: close\r\n\r\n"), pac));
+                return;
+            }
+
             if (method == "CONNECT")
             {
                 int port;
@@ -397,11 +407,10 @@ namespace EngelAsici
 
             try
             {
-                NetworkStream us = upstream.GetStream();
                 string rebuilt = BuildRequestHeader(head, method + " " + path + " " + version, authority);
                 byte[] first = Combine(Encoding.ASCII.GetBytes(rebuilt), extra);
 
-                SendFirst(us, first, null, "HTTP " + host);
+                upstream = SendFirst(upstream, "HTTP", host, port, first);
 
                 // Aynı bağlantıdaki sonraki istekler de proxy biçiminde (mutlak URI) gelir ve
                 // doğrudan iletilir; Host başlığı her istekte bölünür.
@@ -409,7 +418,7 @@ namespace EngelAsici
             }
             finally
             {
-                try { upstream.Close(); } catch { }
+                if (upstream != null) { try { upstream.Close(); } catch { } }
             }
         }
 
@@ -462,14 +471,14 @@ namespace EngelAsici
                     ? CompleteFirst(client, pipelined)
                     : Relay.ReadFirstPayload(client, 10000, 1500);
 
-                if (first.Length > 0)
-                    SendFirst(upstream.GetStream(), first, null, "CONNECT " + host);
+                if (first.Length > 0) upstream = SendFirst(upstream, "CONNECT", host, port, first);
+                if (upstream == null) return;
 
                 Relay.Bridge(client, upstream, _counters, false, 0);
             }
             finally
             {
-                try { upstream.Close(); } catch { }
+                if (upstream != null) { try { upstream.Close(); } catch { } }
             }
         }
 
@@ -522,8 +531,8 @@ namespace EngelAsici
                 SendSocksReply(ns, 0x00);
 
                 byte[] first = Relay.ReadFirstPayload(client, 10000, 1500);
-                if (first.Length > 0)
-                    SendFirst(upstream.GetStream(), first, null, "SOCKS5 " + host);
+                if (first.Length > 0) upstream = SendFirst(upstream, "SOCKS5", host, port, first);
+                if (upstream == null) return;
 
                 // Düz HTTP (80 vb.) ise sonraki isteklerin Host başlığı da bölünsün
                 bool http = Relay.LooksLikeHttp(first);
@@ -531,7 +540,7 @@ namespace EngelAsici
             }
             finally
             {
-                try { upstream.Close(); } catch { }
+                if (upstream != null) { try { upstream.Close(); } catch { } }
             }
         }
 
@@ -598,18 +607,11 @@ namespace EngelAsici
             return Math.Min(_cfg.FragmentDelayMs, 2);
         }
 
-        /// <summary>İlk paketi DPI'yi atlatacak şekilde parçalayıp gönderir.</summary>
-        private void SendFirst(NetworkStream upstream, byte[] payload, ClientHelloInfo hello, string tag)
+        /// <summary>İlk paketi siteye uygun yöntemle gönderir; bağlantı değişmiş olabilir.</summary>
+        private TcpClient SendFirst(TcpClient upstream, string kind, string host, int port, byte[] payload)
         {
-            if (payload == null || payload.Length == 0) return;
-            if (hello == null) hello = TlsFragmenter.Parse(payload, payload.Length);
-
-            SplitPlan plan = Relay.Plan(_cfg, payload, hello);
-            if (plan.Parts.Count > 1) Interlocked.Increment(ref _counters.Fragmented);
-            Log.Debug("{0} -> {1}", tag, plan.Description);
-
-            Relay.SendParts(upstream, plan.Parts, _cfg.FragmentDelayMs);
-            Interlocked.Add(ref _counters.BytesUp, payload.Length);
+            return Adaptive.SendFirst(_cfg, host, payload, TlsFragmenter.Parse(payload, payload.Length),
+                upstream, delegate { return ConnectUpstream(kind, host, port); }, _counters, kind + " " + host);
         }
     }
 }

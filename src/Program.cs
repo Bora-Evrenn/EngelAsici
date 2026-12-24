@@ -13,7 +13,7 @@ namespace EngelAsici
     /// </summary>
     internal static class Program
     {
-        private const string Version = "1.0";
+        private const string Version = "1.1.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -47,19 +47,14 @@ namespace EngelAsici
             catch { }
 
             // Arka plan iş parçacığındaki yakalanmamış hata süreci SONLANDIRIR (.NET davranışı).
-            // Sistem DNS'i 127.0.0.1'de kalırsa tüm internet gider → ölmeden önce geri al.
+            // Ölmeden önce PAC'i ve DNS yönlendirme kuralını kaldır.
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
             {
                 try { Log.Error("Yakalanmamış hata: {0}", e.ExceptionObject); } catch { }
                 if (!e.IsTerminating) return;
 
                 try { Log.Error("Uygulama kapanıyor; DNS ve proxy ayarları geri alınıyor..."); } catch { }
-                try
-                {
-                    if (DnsSetup.PointingToLoopback() && !DnsSetup.Restore())
-                        DnsSetup.ResetLoopbackDns();
-                }
-                catch { }
+                try { Nrpt.Remove(); } catch { }
                 try { if (SystemProxy.GetLoopbackProxyPort() > 0) SystemProxy.Restore(); } catch { }
             };
             try
@@ -190,16 +185,8 @@ namespace EngelAsici
 
             // Ölü kalmış DNS/proxy ayarlarını onar → internet kesilmesin
             try { SystemProxy.HealStaleProxy(); } catch { }
+            if (!alive) { try { Nrpt.Remove(); } catch { } }
             try { DnsSetup.HealStaleDns(); } catch { }
-
-            bool loopback = false;
-            try { loopback = DnsSetup.PointingToLoopback(); } catch { }
-            if (loopback)
-            {
-                Console.WriteLine("DNS hâlâ loopback: geri yükleniyor...");
-                try { if (!DnsSetup.Restore()) DnsSetup.ResetLoopbackDns(); }
-                catch { }
-            }
 
             Console.WriteLine(alive
                 ? "Uyarı: ayarlar onarılmaya çalışıldı ama uygulama hâlâ açık."
@@ -438,7 +425,6 @@ namespace EngelAsici
                 return;
             }
 
-            string server = "127.0.0.1:" + cfg.Port;
             bool proxyApplied = false;
             bool winhttpApplied = false;
 
@@ -446,7 +432,7 @@ namespace EngelAsici
             {
                 try
                 {
-                    SystemProxy.Apply(server, "<local>;localhost;127.*;10.*;172.16.*;192.168.*");
+                    SystemProxy.Apply(cfg.Port);
                     proxyApplied = true;
                 }
                 catch (Exception ex)
@@ -455,7 +441,7 @@ namespace EngelAsici
                 }
             }
 
-            if (cfg.ApplyWinHttpProxy) winhttpApplied = SystemProxy.ApplyWinHttp(server);
+            if (cfg.ApplyWinHttpProxy) winhttpApplied = SystemProxy.ApplyWinHttp("127.0.0.1:" + cfg.Port);
             if (cfg.ApplyDohDns) DnsSetup.ApplyDoh(cfg.DohProvider);
 
             ManualResetEvent stopSignal = new ManualResetEvent(false);
@@ -469,8 +455,8 @@ namespace EngelAsici
             Console.WriteLine("Hazır. Çıkmak için Ctrl+C.");
             stopSignal.WaitOne();
 
-            proxy.Stop();
             if (proxyApplied) SystemProxy.Restore();
+            proxy.Stop();
             if (winhttpApplied) SystemProxy.ResetWinHttp();
             Console.WriteLine("Kapatıldı.");
         }
@@ -639,7 +625,7 @@ namespace EngelAsici
 
             try
             {
-                if (Admin.IsElevated) DnsSetup.Restore();
+                if (Admin.IsElevated) { Nrpt.Remove(); DnsSetup.HealStaleDns(); }
                 else Console.WriteLine("DNS geri yükleme atlandı (yönetici yetkisi gerekir).");
             }
             catch (Exception ex) { Console.WriteLine("DNS: " + ex.Message); }

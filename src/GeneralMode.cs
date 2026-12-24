@@ -7,7 +7,7 @@ using System.Net.Sockets;
 namespace EngelAsici
 {
     /// <summary>
-    /// GENEL MOD: DNS yönlendirme + şeffaf SNI tüneli.
+    /// GENEL MOD: engelli alan adları için DNS yönlendirme (NRPT) + şeffaf SNI tüneli.
     /// Proxy ayarı yapılamayan uygulamalar (Discord, oyunlar, mağaza uygulamaları)
     /// dahil, sistem DNS'ini kullanan TÜM uygulamalar için DPI atlatma sağlar.
     /// </summary>
@@ -38,7 +38,7 @@ namespace EngelAsici
             if (!Admin.IsElevated)
             {
                 throw new InvalidOperationException(
-                    "Genel mod için yönetici yetkisi gerekir (sistem DNS'i değiştirilir).\n" +
+                    "Genel mod için yönetici yetkisi gerekir (DNS yönlendirme kuralı eklenir).\n" +
                     "Arayüzdeki \"Yönetici olarak yeniden başlat\" düğmesini kullanın.");
             }
 
@@ -66,6 +66,9 @@ namespace EngelAsici
             bool ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
             Log.Info("Genel mod adresi: {0}{1}", address,
                 ipv6 ? "  (127.0.0.1 portları doluydu → IPv6 loopback kullanılıyor)" : "");
+
+            // Eski sürüm (1.0.x) çökerken sistem DNS'ini 127.0.0.1'de bırakmış olabilir
+            DnsSetup.HealStaleDns();
 
             // 1) Önce kendi DNS sunucumuzu ayağa kaldır (sistem DNS'i hâlâ eski)
             _dns = new DnsServer(address, address, _cfg.GeneralDnsPort, true);
@@ -117,29 +120,32 @@ namespace EngelAsici
                 ports.Add(_cfg.GeneralSpeedPort);
             _tunnel.Start(ports);
 
-            // 3) Sistem DNS'ini kendimize çevir (iki loopback ailesi birlikte → ISP'nin IPv6 DNS'i devre dışı)
-            IPAddress extra = _dns.SecondaryListenerActive
-                ? (ipv6 ? IPAddress.Loopback : IPAddress.IPv6Loopback)
-                : null;
-            _dnsApplied = DnsSetup.SetHijackDns(address, extra);
-            if (!_dnsApplied)
+            // 3) Windows'a YALNIZCA engelli adları bize sormasını söyle; bağdaştırıcı DNS'i değişmez
+            List<string> names = Nrpt.BuildNames(_cfg.GeneralHijackDomains, _cfg.GeneralHijackAll);
+            _dnsApplied = true;
+            bool working = false;
+            try
+            {
+                Nrpt.Apply(names, address);
+                working = Nrpt.Verify(_cfg.GeneralHijackDomains[0], address);
+            }
+            catch (Exception ex) { Log.Warn("DNS yönlendirme kuralı eklenemedi: {0}", ex.Message); }
+            if (!working)
             {
                 Stop();
-                throw new InvalidOperationException(
-                    "Sistem DNS ayarları değiştirilemedi (yönetici yetkisi / ağ arabirimi sorunu).");
+                throw new InvalidOperationException("Windows DNS yönlendirme kuralı etkinleşmedi.");
             }
 
-            // 4) Artık sistem DNS'i kendimiz: DoH uçlarını IP adresiyle sınırla (döngü önleme)
+            // 4) Engelli adlar artık bize soruluyor: DoH uçlarını IP adresiyle sınırla (döngü önleme)
             Doh.UseLiteralEndpointsOnly = true;
             Doh.ClearCache();
             NetUtil.ForceDohFirst = true;
             NetUtil.ClearCache();
 
-            Log.Info("GENEL MOD ETKİN - sistem DNS'i {0} adresine yönlendirildi.", address);
+            Log.Info("GENEL MOD ETKİN - {0} alan adı {1} adresine yönlendirildi; diğerleri normal DNS'te.",
+                _cfg.GeneralHijackDomains.Length, address);
             Log.Info("Discord, oyunlar ve tüm uygulamalar artık proxy ayarı olmadan tünelleniyor.");
             Log.Info("Genel mod hazır ({0} ms).", total.ElapsedMilliseconds);
-            Log.Warn("Not: Genel mod açıkken internet bu uygulamaya bağlıdır. " +
-                     "Kapatmadan önce \"Durdur\"a basın (DNS otomatik geri döner).");
         }
 
         public void Stop()
@@ -150,21 +156,8 @@ namespace EngelAsici
 
             if (_dnsApplied)
             {
-                bool restored = false;
-                try { restored = DnsSetup.Restore(); }
-                catch (Exception ex) { Log.Warn("DNS geri yüklenemedi: {0}", ex.Message); }
+                Nrpt.Remove();
                 _dnsApplied = false;
-
-                // Güvence: DNS hâlâ 127.0.0.1'de kaldıysa interneti kurtarmak için DHCP'ye sıfırla
-                try
-                {
-                    if (!restored || DnsSetup.PointingToLoopback())
-                    {
-                        Log.Warn("DNS eski hâline dönmedi; otomatik (DHCP) ayarına sıfırlanıyor...");
-                        DnsSetup.ResetLoopbackDns();
-                    }
-                }
-                catch { }
             }
 
             if (_tunnel != null)
@@ -179,7 +172,7 @@ namespace EngelAsici
                 _dns = null;
             }
 
-            Log.Info("Genel mod kapatıldı; DNS ayarları eski hâline döndü.");
+            Log.Info("Genel mod kapatıldı; DNS yönlendirme kuralı kaldırıldı.");
         }
 
         /// <summary>Genel mod açıkken DNS/tünel istatistikleri.</summary>

@@ -14,21 +14,23 @@ kernel sürücüsü **yoktur**, kurulum gerektirmez, sistem dosyalarını deği�
 | Özellik | Açıklama |
 |---|---|
 | TLS ClientHello parçalama | İlk TLS paketini 2–16 parçaya böler; paket bazlı DPI SNI'yı göremez |
+| **Siteye göre yöntem** | Çalışan yöntem her site için otomatik bulunur ve hatırlanır; bölünmüş ClientHello'yu reddeden sunucularda (ör. Microsoft oturum açma) parçalama kapanır |
+| **İnternet uygulamaya bağlı değildir** | Bağdaştırıcı DNS'i değişmez, sabit proxy yazılmaz; uygulama çökse bile engelsiz siteler çalışır |
 | **GENEL MOD** | DNS yönlendirme + şeffaf tünel: **tüm uygulamalar** (Discord, oyunlar) proxy ayarı olmadan |
 | 6 farklı yöntem | `sni`, `sni-end`, `header`, `fixed`, `record`, `off` |
 | HTTP CONNECT proxy | Tarayıcılar, Discord, Steam, Chromium/Electron uygulamaları |
 | SOCKS5 proxy | Telegram ve diğer istemciler (aynı port, otomatik algılama) |
 | HTTP Host parçalama | Şifresiz (http://) sitelerde de Host tabanlı engelleri aşar |
 | DoH çözümleyici | DNS zehirlenmesinde yedek yol (Cloudflare / Google / Quad9) |
-| Sistem proxy otomasyonu | WinINET + isteğe bağlı WinHTTP; **otomatik yedek ve geri alma** |
+| Sistem proxy otomasyonu | WinINET **PAC** (`PROXY …; DIRECT`) + isteğe bağlı WinHTTP; **otomatik yedek ve geri alma** |
 | Sistem DNS/DoH ayarı | `netsh dns add encryption` ile şifreli DNS (yönetici) |
 | GUI + konsol | Koyu temalı Türkçe arayüz, canlı günlük, istatistik, bağlantı testi |
 | **Orphan port dayanıklılığı** | 127.0.0.1/::1 doluysa otomatik olarak **127.0.0.2…127.0.0.9** adresine ve boş bir proxy portuna geçer — yeniden başlatma gerekmez |
-| **DNS zehirlenmesine dayanıklı** | Tüm adlar **DoH ile önce** çözülür (gerçek IP), sistem DNS'i yalnızca yedektir; genel modda IPv4 **ve** IPv6 DNS birlikte bize yönlendirilir (modem DNS'i devre dışı) |
+| **DNS zehirlenmesine dayanıklı** | Proxy ve tünelden geçen adlar **DoH ile önce** çözülür (gerçek IP), sistem DNS'i yalnızca yedektir |
 | **Her zaman yönetici** | Exe manifest'i `requireAdministrator` — çift tıkla, UAC onayla, tam koruma |
-| **Discord otomatik** | Koruma açılırken açık Discord `--proxy-server` ile yeniden başlatılır (kesin çalışır) |
+| **Discord otomatik** | Koruma açılırken açık Discord yeniden başlatılır (eski DNS önbelleği temizlensin diye) |
 | Uygulama ikonu | Kalkan simgesi exe'ye gömülü (kısayol/görev çubuğu), `tools/MakeIcon.cs` ile yeniden üretilebilir |
-| Kendi kendini test | `--selftest` ile 16 entegrasyon testi |
+| Kendi kendini test | `--selftest` ile 21 entegrasyon testi |
 
 ---
 
@@ -116,7 +118,7 @@ build\EngelAsici-cli.exe   -> Konsol sürümü (scriptler için)
 
 - **Korumayı Aç**:
   - Yönetici izni varsa → **GENEL MOD** (DNS yönlendirme + şeffaf tünel): *tüm uygulamalar* korunur.
-    Açık bir **Discord** varsa otomatik kapatılıp `--proxy-server` ile yeniden başlatılır
+    Açık bir **Discord** varsa otomatik kapatılıp yeniden başlatılır
     (Discord kendi DNS önbelleğini tuttuğu için bu şart).
   - Yönetici izni yoksa → otomatik olarak **sistem proxy'si** moduna düşer (tarayıcılar, Steam) ve kart
     "Koruma açık (sınırlı)" diye uyarır.
@@ -214,12 +216,12 @@ discord-proxy.bat
 
 ### 5.5 GENEL MOD — tüm uygulamalar (Discord, oyunlar, mağaza uygulamaları)
 
-Proxy ayarı yapılamayan uygulamalar için **asıl genel çözüm** budur: sistem genelinde
-DNS yönlendirme + şeffaf SNI tüneli. Sürücü gerekmez, MITM yapılmaz.
+Proxy ayarı yapılamayan uygulamalar için **asıl genel çözüm** budur: engelli alan adları için
+DNS yönlendirme kuralı (Windows NRPT) + şeffaf SNI tüneli. Sürücü gerekmez, MITM yapılmaz.
 
 **Nasıl kullanılır (arayüz):**
 
-1. `genel-mod-yonetici.bat` veya `baslat-yonetici.bat` (yönetici şart — sistem DNS'i değişir)
+1. `genel-mod-yonetici.bat` veya `baslat-yonetici.bat` (yönetici şart — DNS yönlendirme kuralı eklenir)
 2. **Korumayı Aç** düğmesine bas (kart "Koruma açık" olur)
 3. Discord'u/game'i normal şekilde aç (özel launcher gerekmez)
 
@@ -228,37 +230,36 @@ DNS yönlendirme + şeffaf SNI tüneli. Sürücü gerekmez, MITM yapılmaz.
 **Nasıl çalışır?**
 
 ```
-uygulama --DNS--> 127.0.0.1:53 (EngelAsici)          "example.com = 127.0.0.1"
-uygulama --TCP--> 127.0.0.1:443 (şeffaf tünel)        ClientHello okunur, SNI = example.com
+engelli ad --NRPT--> 127.0.0.1:53 (EngelAsici)       "discord.com = 127.0.0.1"
+diğer adlar --------> modemin/ISP'nin DNS'i           (hiç değişmez)
+uygulama --TCP--> 127.0.0.1:443 (şeffaf tünel)        ClientHello okunur, SNI = discord.com
                   └─ gerçek IP DoH ile bulunur (1.1.1.1 / 9.9.9.9)
                   └─ ClientHello PARÇALANARAK gerçek sunucuya gönderilir
 sunucu <---------> tünel <---------> uygulama         bayt bayt aynen aktarım (şifre çözülmez)
 ```
 
 - **Seçici yönlendirme (varsayılan):** yalnızca engelli alan adları (Discord, Roblox ailesi ve
-  birkaç sık engellenen site; alt alan adları dahil) tünele (127.0.0.1) yönlendirilir. **Diğer tüm
-  adlara DoH ile gerçek IP** verilir: DNS zehirlenmesi yine aşılır, ama NTP (saat), SSH/git,
-  e-posta, oyun sunucuları gibi 80/443/8080 dışı portlar **kırılmaz**. Liste
-  `config.json → GeneralHijackDomains` ile değiştirilebilir. Eski "her şeyi yönlendir" davranışı:
-  `"GeneralHijackAll": true` (önerilmez: tünel yalnızca 80/443/8080 dinler).
+  birkaç sık engellenen site; alt alan adları dahil) EngelAsici'ye sorulur. Diğer tüm adlar
+  normal DNS'inizle çözülür. Listede olmayan engelli siteler tarayıcıda yine açılır (PAC → proxy → DoH).
+  Liste `config.json → GeneralHijackDomains` ile değiştirilebilir. `"GeneralHijackAll": true`
+  önerilmez: tüm adlar uygulamaya bağlanır ve tünel yalnızca 80/443/8080 dinler.
+- **Microsoft doğrudan bağlanır:** Microsoft hesabı, Store, Office, Outlook, Xbox ve Minecraft adresleri
+  PAC'te `DIRECT`'tir. Ek adresler: `config.json → DirectDomains`, ör. `["ornek.com"]`.
 - **Sertifika doğrulaması korunur** (uçtan uca TLS; tünel sadece bayt taşır).
 - **Boşta bekleyen bağlantılar kopmaz** (Discord gateway, WebSocket, yanıt akışları); ölü
   bağlantıları TCP keepalive (30 sn) temizler.
 - Yönlendirilen adlar için **AAAA/SVCB/HTTPS sorguları boş yanıtlanır** → istemci IPv4'e ve HTTP/2'ye düşer
   (QUIC/HTTP-3 devre dışı kalır, bu da engelin aşılmasını kolaylaştırır).
-- **Yöntem `record`'a zorlanır.** Ölçüm: Discord (Cloudflare) **TCP seviyesinde bölmeyi
-  reddediyor**, iki TLS kaydına bölmeyi kabul ediyor. Bu yüzden `sni` seçili olsa bile
-  genel modda `record` kullanılır (`record`, `fixed`, `header`, `off` seçimlerine dokunulmaz).
-- **Sadece 127.0.0.1 (+ IPv6 için ::1) DNS verilir, ikincil DNS bırakılmaz.**
-  İkincil DNS bırakılırsa Windows engelli adlar için ISP'ye de sorar ve **engel sayfası
-  IP'si (195.175.254.2) önbelleğe girer**. IPv6 DNS de yönlendirilmezse Windows
-  IPv6 DNS'i tercih edip aynı sonucu verir — bu yüzden ikisi birden çevrilir.
+- **Yöntem `record` ile başlar, siteye göre değişir.** Discord (Cloudflare) iki TLS kaydına bölmeyi
+  ister; Microsoft'un oturum açma sunucuları ise buna hiç yanıt vermez. 3 saniyede yanıt gelmezse
+  yeni bağlantı açılıp sıradaki yöntem denenir ve sonuç o site için hatırlanır.
 - **Yerel adlar korunur:** `localhost`, tek etiketli adlar, `.local/.lan/.home/.internal`,
   `*.arpa`, NCSI test adresleri yönlendirilmez, gerçek DNS'e iletilir.
 - **Döngü koruması:** alan adı loopback'e çözümlenirse bağlantı reddedilir.
-- **Durdurunca** DNS ayarları otomatik geri yüklenir (`Durdur` veya `Ctrl+C`).
-  Uygulama çökerse internet durur; **uygulamayı yeniden açmak ayarı otomatik onarır**
-  (`HealStaleDns`), alternatif: `ayarlari-geri-al.bat`.
+- **Durdurunca** PAC adresi ve DNS kuralı kaldırılır.
+- **Uygulama çökerse / elektrik giderse internet kesilmez:** PAC kendiliğinden `DIRECT`'e düşer, normal
+  DNS zaten değişmemiştir. Yalnızca listedeki engelli adlar, kural temizlenene kadar çözümlenmez
+  (bekçi süreci, uygulamayı yeniden açmak ya da `ayarlari-geri-al.bat` temizler).
 
 **Sınırlar (önemli)**
 
@@ -270,20 +271,13 @@ sunucu <---------> tünel <---------> uygulama         bayt bayt aynen aktarım 
 | Doğrudan **IP ile** bağlanan uygulama | DNS devre dışı → tünellenmez |
 | `--tunnel` ile tanılama | `curl --resolve example.com:443:127.0.0.1 https://example.com/ -I` |
 
-**Doğrulama (bu makinede, sistem DNS'i gerçekten yönlendirilmişken, proxy'siz `curl`):**
+**Doğrulama (gerçek makinede, v1.1.0):**
 
-| Hedef | Sonuç |
-|---|---|
-| `discord.com` | **200** (0.30 s) |
-| `gateway.discord.gg` | **404** (TLS tamam; gateway kök dizin vermez) |
-| `cdn.discordapp.com` | **403** (Cloudflare bot kontrolü; TLS tamam) |
-| `www.google.com` | **200** |
-
-```
-[DEBUG] DNS yönlendirildi: discord.com (A -> 127.0.0.1)
-[DEBUG] DoH https://1.1.1.1/dns-query: discord.com -> 162.159.128.233
-[DEBUG] Tünel discord.com -> 2 TLS kaydı @ 136 bayt (SNI=discord.com)
-```
+| Durum | Google, GitHub | Microsoft hesabı, Graph, Xbox | Discord, Roblox |
+|---|---|---|---|
+| Koruma açık | çalışıyor | çalışıyor | çalışıyor |
+| Uygulama ve bekçi zorla kapatıldı | çalışıyor | çalışıyor | engelli |
+| Normal kapatıldı | çalışıyor | çalışıyor | engelli |
 
 ---
 
@@ -291,7 +285,7 @@ sunucu <---------> tünel <---------> uygulama         bayt bayt aynen aktarım 
 
 | Yöntem | Ne yapar | Ne zaman kullanılır |
 |---|---|---|
-| `record` ⭐ | ClientHello'yu 2 TLS kaydına böler | **Varsayılan**; Discord/Cloudflare dahil her yerde çalıştı |
+| `record` ⭐ | ClientHello'yu 2 TLS kaydına böler | **Varsayılan**; Discord/Cloudflare. Reddeden sitelerde otomatik olarak `off` denenir |
 | `sni` | Alan adının tam ortasından keser | Cloudflare bunu reddedebilir (Discord'da çalışmadı) |
 | `sni-end` | SNI alanı bittikten hemen sonra keser | `sni` işe yaramazsa |
 | `header` | TLS kayıt başlığından sonra (5. bayt) keser | Basit paket filtreleri |
@@ -308,7 +302,7 @@ sunucu <---------> tünel <---------> uygulama         bayt bayt aynen aktarım 
 | `%APPDATA%\EngelAsici\config.json` | Tüm ayarlar (GUI/CLI ortak) |
 | `%APPDATA%\EngelAsici\engelasici.log` | Günlük (2 MB'a ulaşınca sıfırlanır) |
 | `%APPDATA%\EngelAsici\proxy-backup.json` | Sistem proxy'sinin **orijinal** hâli |
-| `%APPDATA%\EngelAsici\dns-backup.json` | DNS sunucularının **orijinal** hâli |
+| `%APPDATA%\EngelAsici\dns-backup.json` | 1.0.x sürümünden kalan DNS yedeği (yalnızca eski ayarı onarmak için) |
 
 `config.json` silinirse varsayılan değerler kullanılır.
 
@@ -322,7 +316,7 @@ EngelAsici/
 ├─ genel-mod-yonetici.bat GENEL MOD için yönetici başlatıcı
 ├─ discord-proxy.bat      Discord'u proxy ile başlat (proxy kapalıysa açar)
 ├─ kisayol-olustur.ps1    Masaüstü kısayollarını oluşturur
-├─ test-et.bat            10 entegrasyon testi
+├─ test-et.bat            21 entegrasyon testi
 ├─ ayarlari-geri-al.bat   proxy + DNS ayarlarını geri al
 ├─ README.md
 └─ src/
@@ -333,16 +327,20 @@ EngelAsici/
    ├─ Config.cs           ayar modeli + JSON kalıcılığı
    ├─ TlsFragmenter.cs    ClientHello ayrıştırma + parçalama planı
    ├─ Relay.cs            ORTAK aktarım katmanı: soket ayarı/keepalive, ilk paket, parçalı gönderim, köprü
+   ├─ Adaptive.cs         siteye göre yöntem seçimi + doğrudan bağlanan alan adları (Microsoft)
+   ├─ Pac.cs              PAC dosyası (PROXY; DIRECT)
+   ├─ Nrpt.cs             engelli adlar için Windows DNS yönlendirme kuralı
+   ├─ Guard.cs            bekçi: çökme sonrası kalan ayarları temizler
    ├─ ProxyServer.cs      HTTP CONNECT + SOCKS5 proxy (Relay üzerinde)
    ├─ DnsServer.cs        GENEL MOD: yerel DNS (yönlendirme + iletme)
    ├─ TransparentTunnel.cs GENEL MOD: şeffaf SNI geçiş tüneli (443/80)
    ├─ GeneralMode.cs      GENEL MOD orkestrasyonu + güvenlik ağı
-   ├─ DiscordLauncher.cs  Discord'u --proxy-server ile başlatır
+   ├─ DiscordLauncher.cs  Discord'u yeniden başlatır (sınırlı modda --proxy-server ile)
    ├─ NetUtil.cs          ad çözümleme + zaman aşımlı bağlantı
    ├─ Doh.cs              DNS-over-HTTPS istemcisi (+önbellek, IP-only mod)
    ├─ SystemProxy.cs      WinINET/WinHTTP proxy yönetimi + yedek + ölü ayar onarımı
-   ├─ DnsSetup.cs         DNS/DoH yönetimi (netcfg + PowerShell)
-   ├─ SelfTest.cs         10 entegrasyon testi
+   ├─ DnsSetup.cs         isteğe bağlı sistem DoH ayarı + 1.0.x'ten kalan DNS'in onarımı
+   ├─ SelfTest.cs         21 entegrasyon testi
    ├─ Proc.cs             süreç/PowerShell yardımcıları, UAC
    ├─ Enums.cs            SplitMode
    └─ Log.cs              günlükleyici
@@ -374,6 +372,11 @@ Kapsanan testler:
 14. Speedtest (:8080) tüneli
 15. **Boşta bekleyen bağlantı kopmaz** (12 sn sessizlik sonrası veri geçer)
 16. **Seçici DNS yönlendirme** + DNS canlılık sondası
+17. Var olmayan ad diğerlerini düşürmez; ISP engel adresi kullanılmaz
+18. **Bölünmüş ClientHello'yu reddeden sunucuda yöntem değişir** ve hatırlanır
+19. **Microsoft oturum açma** (`record` modunda, gerçek sunucular)
+20. PAC: Microsoft doğrudan, diğerleri `PROXY; DIRECT`
+21. NRPT kuralı yalnızca listedeki adları kapsar
 
 > Testler ortamdaki `HTTP(S)_PROXY` değişkenlerinden etkilenmez (`curl --noproxy "*"`).
 
@@ -384,24 +387,23 @@ Kapsanan testler:
 | Belirti | Çözüm |
 |---|---|
 | `502 Bad Gateway` | Hedef ad çözümlenemedi → `--dns cloudflare` veya DoH aç; `--verbose` ile bak |
-| İnternet tamamen durdu | `ayarlari-geri-al.bat` çalıştır (proxy + DNS geri alınır) |
+| Uygulama kapalıyken internet yok | 1.0.x'ten kalan ayar olabilir: uygulamayı bir kez açın (onarır) veya `ayarlari-geri-al.bat` |
+| Microsoft hesabı/Store/Office açılmıyor | v1.1.0'a güncelleyin; başka bir site proxy ile bozuluyorsa `DirectDomains`'e ekleyin |
 | Site hâlâ açılmıyor | Yöntemi `record`, sonra `fixed 5` dene; `--delay` 25 → 40 |
 | Sayfalar yavaş | `--delay 10`, `--fragments 2`; gerekmiyorsa `--mode off` |
-| Discord/Steam açılmıyor | **Korumayı Aç** — açık Discord otomatik olarak `--proxy-server` ile yeniden başlatılır |
+| Discord/Steam açılmıyor | **Korumayı Aç** — açık Discord otomatik olarak yeniden başlatılır |
 | Discord bağlanıyor ama "sonsuz bağlanıyor" | Discord'u kapatıp **Korumayı Kapat → Korumayı Aç** yapın (yeniden başlatma tetiklenir) |
 | Discord "sonsuz bağlanıyor" | `--verbose` ile `gateway.discord.gg` CONNECT satırına bak; yöntemi `record` yap; sesli kanal beklenen çalışmaz (UDP) |
-| Proxy kapatıldıktan sonra internet/Discord bozuldu | Uygulama açılışta ölü proxy ayarını otomatik onarır; yine olursa `ayarlari-geri-al.bat` |
-| Genel mod sonrası internet yavaş/bozuk | `Durdur` (DNS geri döner) veya `ayarlari-geri-al.bat`; ikincil DNS sayesinde internet tamamen kesilmez |
+| Koruma kapandıktan sonra Discord bağlanmıyor | Beklenen: Discord engellidir. Korumayı açın |
 | Genel modda bir site açılmıyor | Uygulama TLS dışı protokol kullanıyor olabilir; `--verbose` günlüğüne bak, o uygulama için proxy modunu kullan |
 | Genel modda DNS çalışmıyor | 53 portu başka yazılımda (Pi-hole, Docker, ICS) olabilir → o yazılımı kapat veya sistem proxy modunu kullan |
 | Tarayıcı genel modu yok sayıyor | Tarayıcıda "Güvenli DNS/DoH" ve "Always use secure connections" ayarlarını kapat |
-| Genel mod açıkken engelli site yine engelli | Tarayıcıyı kapatıp açın (kendi DNS önbelleği); `ipconfig /flushdns`; IPv6 DNS'in `::1` olduğunu doğrulayın |
+| Genel mod açıkken engelli site yine engelli | Tarayıcıyı kapatıp açın (kendi DNS önbelleği); `ipconfig /flushdns` |
 | "Port kullanımda" | Uygulama artık **otomatik** olarak 127.0.0.2… veya ::1 adresine ve boş bir porta geçer; `--ports` ile durumu görebilirsiniz |
 | Speedtest "sunucu bulunamadı" / `10061` | Genel mod artık **:8080**'i de tüneller ve sistem proxy'sini açar (tarayıcıda speedtest.net çalışır) |
 | Kapsamlı test | `tests\tam-test.ps1` — 53 kontrol: DNS/hijack/bypass, 13 site, HTTP(80), Discord uçları, hız, eşzamanlılık, proxy/SOCKS5, WebSocket, Speedtest :8080. Sonuç dosyası: `%TEMP%\tam-test.txt` |
 | Discord "bağlanılamıyor" | Sistem DNS'i zehirli olsa bile tüm uç noktalar **DoH ile** gerçek IP'ye çözülür (195.175.254.2 artık kullanılmaz) + Discord proxy ile yeniden başlatılır |
 | İnternet "yavaşladı" | Tünel soket tamponları **sabitlenmez** (SO_RCVBUF vermek Windows autotuning'i kapatıp hızı `tampon/RTT` ile sınırlar). Düzeltildi: tünel ~9 MB/s → ~25 MB/s |
-| Genel mod sonrası internet durdu | Uygulamayı yeniden açın (otomatik onarır) veya `ayarlari-geri-al.bat` |
 | "Port kullanımda" | `--port 8900` gibi başka port seç |
 | DNS geri alınamıyor | Yönetici olarak çalıştır (`baslat-yonetici.bat`) |
 | Antivirüs uyarısı | Yerel ağ dinleyen imzasız bir araç olduğu için yanlış pozitif olabilir; kaynak kod açık |

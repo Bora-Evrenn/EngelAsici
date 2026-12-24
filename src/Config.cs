@@ -65,6 +65,12 @@ namespace EngelAsici
             "wattpad.com", "imgur.com", "pastebin.com", "archive.org", "archive.ph"
         };
 
+        /// <summary>
+        /// Proxy'den geçmeden doğrudan bağlanacak EK alan adları (Microsoft adresleri zaten
+        /// <see cref="EngelAsici.DirectDomains"/> içinde yerleşiktir).
+        /// </summary>
+        public string[] DirectDomains = null;
+
         // --- Diğer ---
         public bool Verbose = false;
 

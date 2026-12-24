@@ -261,11 +261,14 @@ namespace EngelAsici
 
                 // ÖNEMLİ: soket tamponlarını SABİT değerle vermeyin (SO_RCVBUF Windows
                 // autotuning'i kapatır ve hızı tampon/RTT ile sınırlar).
-                SplitPlan plan = Relay.Plan(_cfg, first, hello);
-                if (plan.Parts.Count > 1) Interlocked.Increment(ref _counters.Fragmented);
-                Log.Debug("Tünel {0} -> {1}", host, plan.Description);
-                Relay.SendParts(upstream.GetStream(), plan.Parts, _cfg.FragmentDelayMs);
-                Interlocked.Add(ref _counters.BytesUp, first.Length);
+                upstream = Adaptive.SendFirst(_cfg, host, first, hello, upstream, delegate
+                {
+                    Exception ignored;
+                    TcpClient again = ConnectAny(targets, port, out ignored);
+                    if (again != null) Relay.Tune(again);
+                    return again;
+                }, _counters, "Tünel " + host);
+                if (upstream == null) return;
 
                 // Şifresiz HTTP'de sonraki istekler de Host başlığı taşır → her istekte böl
                 bool perRequestSplit = !hello.IsClientHello && _cfg.SplitHttpHost;

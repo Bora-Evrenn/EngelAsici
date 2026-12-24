@@ -663,125 +663,6 @@ namespace EngelAsici
         }
 
         /// <summary>
-        /// Genel mod: sistem DNS'ini 127.0.0.1 yapar ve ikincil olarak eski sunucuyu bırakır.
-        /// Böylece tünel çökse bile internet çalışmaya devam eder.
-        /// </summary>
-        public static bool SetHijackDns()
-        {
-            return SetHijackDns(IPAddress.Loopback);
-        }
-
-        public static bool SetHijackDns(IPAddress server)
-        {
-            return SetHijackDns(server, null);
-        }
-
-        /// <summary>
-        /// Genel mod: sistem DNS'ini verilen loopback adrese çevirir.
-        /// <paramref name="extra"/>: ikinci loopback adresi (ör. 127.0.0.2 + ::1).
-        /// İKİ AİLE DE ayarlanmalı; aksi hâlde Windows DHCP'den gelen IPv6 DNS'i
-        /// (modem, fe80::1) tercih eder ve ISP'nin engel sayfasını döndürür.
-        /// </summary>
-        public static bool SetHijackDns(IPAddress server, IPAddress extra)
-        {
-            if (!Admin.IsElevated)
-            {
-                Log.Warn("Genel mod için yönetici yetkisi gerekir.");
-                return false;
-            }
-
-            List<string> interfaces = GetActiveInterfaces();
-            if (interfaces.Count == 0)
-            {
-                Log.Warn("Etkin ağ arabirimi bulunamadı.");
-                return false;
-            }
-
-            string serverText = server.ToString();
-            bool ipv4 = server.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
-
-            // Yedeği HER SEFERİNDE tazele (kayıt defterinden, ~1 ms). Eskiden yalnızca ilk
-            // çalıştırmada alınıyordu; ağ/DNS değişince eski ağın ayarları geri yükleniyordu.
-            // Backup(true), DNS hâlâ bizdeyse (çökme sonrası) eski yedeği korur.
-            try { Backup(true); } catch { }
-
-            // HIZLI YOL: netsh (PowerShell'den ~10× hızlı). İki aile birlikte ayarlanır.
-            int okCount = 0;
-            foreach (string nic in interfaces)
-            {
-                if (NetshSetDns(nic, ipv4 ? "ipv4" : "ipv6", serverText)) okCount++;
-
-                if (extra != null)
-                {
-                    NetshSetDns(nic, ipv4 ? "ipv6" : "ipv4", extra.ToString());
-                }
-                else
-                {
-                    // Diğer aile DHCP'den geleni (modem) kullanmasın
-                    Netsh("interface " + (ipv4 ? "ipv6" : "ipv4") +
-                          " set dnsservers name=\"" + nic + "\" source=static address=none");
-                }
-            }
-
-            if (okCount == 0)
-            {
-                // YAVAŞ YOL (yedek): PowerShell ile de dene
-                string listText = extra != null
-                    ? "'" + serverText + "','" + extra + "'"
-                    : "'" + serverText + "'";
-                string otherFamily = extra != null ? "" : (ipv4 ? "ipv6" : "ipv4");
-
-                StringBuilder list = new StringBuilder();
-                for (int i = 0; i < interfaces.Count; i++)
-                {
-                    if (i > 0) list.Append(",");
-                    list.Append("'").Append(interfaces[i].Replace("'", "''")).Append("'");
-                }
-
-                string script =
-                    "$ErrorActionPreference = 'Continue'\n" +
-                    "foreach ($nic in @(" + list + ")) {\n" +
-                    "  try {\n" +
-                    "    Set-DnsClientServerAddress -InterfaceAlias $nic " +
-                    "-ServerAddresses @(" + listText + ") -ErrorAction Stop\n" +
-                    (otherFamily.Length > 0
-                        ? "    netsh interface " + otherFamily + " set dnsservers name=\"$nic\" source=static address=none | Out-Null\n"
-                        : "") +
-                    "    Write-Output ('OK: ' + $nic)\n" +
-                    "  } catch { Write-Output ('FAIL: ' + $nic + ' - ' + $_.Exception.Message) }\n" +
-                    "}\n";
-
-                string output = Proc.PowerShell(script, 60000);
-                Log.Debug("DNS (PowerShell yedek yol) çıktısı: {0}", output.Replace("\r\n", " | "));
-
-                foreach (string line in output.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None))
-                    if (line.StartsWith("OK:", StringComparison.Ordinal)) okCount++;
-            }
-
-            InvalidateUpstreamCache();
-
-            if (okCount == 0)
-            {
-                Log.Warn("Sistem DNS'i yönlendirilemedi (yönetici yetkisi / ağ arabirimi sorunu).");
-                return false;
-            }
-
-            try
-            {
-                File.WriteAllText(HijackTargetsPath,
-                    new JavaScriptSerializer().Serialize(interfaces), Encoding.UTF8);
-            }
-            catch { }
-
-            Log.Info("Sistem DNS'i {0} adresine yönlendirildi ({1} arabirim). Eski sunucular yedekte: {2}",
-                serverText, okCount, GetBackupFirstServer() ?? "-");
-
-            // ISP'nin zehirli önbelleğini de temizle
-            FlushDns();
-            return true;
-        }
-
-        /// <summary>
         /// 127.0.0.1:53 (ve ::1:53) gerçekten DNS yanıtı veriyor mu?
         /// (Sadece "port açık" kontrolü, ölmüş/orphan soketlerde yanıltıcı olur.)
         /// </summary>
@@ -1009,17 +890,9 @@ namespace EngelAsici
 
         public static void FlushDns()
         {
-            try
-            {
-                string so, se;
-                Proc.Run("ipconfig.exe", "/flushdns", out so, out se, 15000);
-                NetUtil.ClearCache();
-                Log.Info("DNS önbelleği temizlendi.");
-            }
-            catch (Exception ex)
-            {
-                Log.Debug("DNS önbelleği temizlenemedi: {0}", ex.Message);
-            }
+            Nrpt.Flush();
+            NetUtil.ClearCache();
+            Log.Info("DNS önbelleği temizlendi.");
         }
     }
 }

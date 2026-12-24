@@ -77,6 +77,7 @@ namespace EngelAsici
                     s.ProxyEnable = false;
                     s.ProxyServer = null;
                 }
+                if (Pac.OwnPort(s.AutoConfigURL) > 0) s.AutoConfigURL = null;
                 File.WriteAllText(BackupPath, new JavaScriptSerializer().Serialize(s), Encoding.UTF8);
                 Log.Info("Sistem proxy ayarları yedeklendi: {0}", BackupPath);
             }
@@ -99,20 +100,21 @@ namespace EngelAsici
             }
         }
 
-        /// <summary>Sistem proxy'sini verilen sunucuya yönlendirir.</summary>
-        public static void Apply(string server, string bypass)
+        /// <summary>
+        /// Sistemi yerel PAC dosyamıza yönlendirir. Sabit ProxyServer YAZILMAZ: uygulama ölürse
+        /// sabit proxy interneti tamamen keser, PAC ise kendiliğinden doğrudan bağlantıya düşer.
+        /// </summary>
+        public static void Apply(int port)
         {
-            EnsureBackup(server);
+            EnsureBackup("127.0.0.1:" + port);
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
             {
                 if (k == null) throw new InvalidOperationException("Internet Settings anahtarı açılamadı.");
-                k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-                k.SetValue("ProxyServer", server, RegistryValueKind.String);
-                if (bypass != null) k.SetValue("ProxyOverride", bypass, RegistryValueKind.String);
-                k.DeleteValue("AutoConfigURL", false);   // PAC, sabit proxy'yi ezmesin
+                k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                k.SetValue("AutoConfigURL", Pac.Url(port), RegistryValueKind.String);
             }
             Notify();
-            Log.Info("Sistem proxy'si ayarlandı: {0}", server);
+            Log.Info("Sistem proxy'si ayarlandı (PAC): 127.0.0.1:{0}", port);
         }
 
         /// <summary>Önceki ayarlara döner ve yedek dosyasını siler.</summary>
@@ -155,30 +157,26 @@ namespace EngelAsici
             return ClearIfLoopback(port);
         }
 
-        /// <summary>
-        /// Sistem proxy'si 127.0.0.1/localhost üzerinde bir porta işaret ediyorsa o portu döndürür.
-        /// (EngelAsici'nin kendi ayarı mı, ölü mü kaldı anlamak için kullanılır.)
-        /// </summary>
-        /// <summary>Sistem proxy'si verilen loopback portuna ayarlı mı? (doğrulama için)</summary>
+        /// <summary>Sistem, verilen porttaki PAC dosyamıza ayarlı mı? (doğrulama için)</summary>
         public static bool IsApplied(int expectedPort)
         {
             try
             {
-                Snapshot s = Capture();
-                if (!s.ProxyEnable || string.IsNullOrEmpty(s.ProxyServer)) return false;
-
-                int port;
-                if (!TryParseLoopback(s.ProxyServer.Split(';')[0].Split('=')[s.ProxyServer.Contains("=") ? 1 : 0], out port))
-                    return false;
-
-                return expectedPort <= 0 || port == expectedPort;
+                int port = Pac.OwnPort(Capture().AutoConfigURL);
+                return port > 0 && (expectedPort <= 0 || port == expectedPort);
             }
             catch { return false; }
         }
 
+        /// <summary>
+        /// Sistem bizim PAC'imize ya da (eski sürümden kalan) 127.0.0.1'deki sabit bir proxy'ye
+        /// işaret ediyorsa portu döndürür; yoksa 0.
+        /// </summary>
         public static int GetLoopbackProxyPort()
         {
             Snapshot s = Capture();
+            int pacPort = Pac.OwnPort(s.AutoConfigURL);
+            if (pacPort > 0) return pacPort;
             if (!s.ProxyEnable || string.IsNullOrEmpty(s.ProxyServer)) return 0;
 
             string value = s.ProxyServer.Trim();
@@ -220,12 +218,17 @@ namespace EngelAsici
         public static bool ClearIfLoopback(int port)
         {
             if (GetLoopbackProxyPort() != port) return false;
+            bool pac = Pac.OwnPort(Capture().AutoConfigURL) > 0;
 
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
             {
                 if (k == null) return false;
-                k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
-                k.DeleteValue("ProxyServer", false);
+                if (pac) k.DeleteValue("AutoConfigURL", false);
+                else
+                {
+                    k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                    k.DeleteValue("ProxyServer", false);
+                }
             }
 
             Notify();

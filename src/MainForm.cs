@@ -117,6 +117,7 @@ namespace EngelAsici
                     // 2) Ölü proxy/DNS ayarlarını onar
                     m.Restart();
                     SystemProxy.HealStaleProxy();
+                    Nrpt.Remove();
                     Log.Debug("Bakım: proxy {0} ms", m.ElapsedMilliseconds);
 
                     m.Restart();
@@ -478,7 +479,7 @@ namespace EngelAsici
                 lblState.Text = "Koruma açık";
                 lblState.ForeColor = Theme.Good;
                 lblDetail.Text = "Tüm uygulamalar korunuyor: Discord, oyunlar, tarayıcılar.\r\n" +
-                                 "İnternet bu pencere açık olduğu sürece korunur.";
+                                 "Pencereyi kapatırsanız internetiniz normal şekilde devam eder.";
                 lblInfo.ForeColor = Theme.Muted;
                 lblInfo.Text = "Discord açıktıysa otomatik yeniden başlatıldı. " +
                                "\"Korumayı Kapat\"a basınca internet ayarları eski hâline döner.";
@@ -655,7 +656,8 @@ namespace EngelAsici
 
                     Log.Info("Koruma açıldı: tüm uygulamalar korunuyor. ({0} ms)", phase.ElapsedMilliseconds);
                     ApplySystemProxyForGeneral();
-                    PrepareDiscord();
+                    PrepareDiscord(null);        // DNS yönlendirmesi yeterli; sabit proxy verilirse
+                                                 // koruma kapanınca Discord internetsiz kalır
                     Log.Info("Koruma başlatma toplam {0} ms.", phase.ElapsedMilliseconds);
                     return;
                 }
@@ -663,18 +665,6 @@ namespace EngelAsici
                 {
                     Log.Warn("Genel mod açılamadı, proxy moduna geçiliyor: {0}", ex.Message);
                     try { if (general != null) general.Stop(); } catch { }
-
-                    // GÜVENCE: DNS loopback'te kaldıysa interneti kurtar
-                    try
-                    {
-                        if (DnsSetup.PointingToLoopback())
-                        {
-                            Log.Warn("DNS loopback'te kaldı; DHCP'ye sıfırlanıyor.");
-                            DnsSetup.ResetLoopbackDns();
-                        }
-                    }
-                    catch { }
-
                     _general = null;
                 }
             }
@@ -688,7 +678,7 @@ namespace EngelAsici
             {
                 try
                 {
-                    SystemProxy.Apply(server, "<local>;localhost;127.*;10.*;172.16.*;192.168.*");
+                    SystemProxy.Apply(_cfg.Port);
                 }
                 catch (Exception ex)
                 {
@@ -700,7 +690,7 @@ namespace EngelAsici
             }
 
             Log.Info("Koruma açıldı (sınırlı): proxy {0}", server);
-            PrepareDiscord();
+            PrepareDiscord("http://127.0.0.1:" + _cfg.Port);
         }
 
         /// <summary>
@@ -723,7 +713,7 @@ namespace EngelAsici
             {
                 try
                 {
-                    SystemProxy.Apply(server, "<local>;localhost;127.*;10.*;172.16.*;192.168.*");
+                    SystemProxy.Apply(_cfg.Port);
                 }
                 catch (Exception ex)
                 {
@@ -747,13 +737,12 @@ namespace EngelAsici
         }
 
         /// <summary>
-        /// Discord açıksa kapatıp proxy üzerinden yeniden başlatır. Discord kendi
+        /// Discord açıksa kapatıp yeniden başlatır. Discord kendi
         /// DNS/IP önbelleğini tuttuğu için aksi hâlde eski (engelli) IP'ye bağlı kalır.
         /// </summary>
-        private void PrepareDiscord()
+        private void PrepareDiscord(string proxyUrl)
         {
             // Discord'u kapatıp açmak ~3 sn sürer; koruma durumunu bekletmesin diye arka planda yap
-            string proxyUrl = "http://127.0.0.1:" + _cfg.Port;
             Thread worker = new Thread(delegate ()
             {
                 try
@@ -761,7 +750,7 @@ namespace EngelAsici
                     bool relaunched;
                     string message = DiscordLauncher.RelaunchIfRunning(proxyUrl, out relaunched);
 
-                    if (relaunched) Log.Info("Discord proxy üzerinden yeniden başlatıldı.");
+                    if (relaunched) Log.Info("Discord yeniden başlatıldı; artık korumadan geçiyor.");
                     else Log.Info(message);
                 }
                 catch (Exception ex)
@@ -786,6 +775,14 @@ namespace EngelAsici
         private void StopProtectionCore()
         {
             Stopwatch stopping = Stopwatch.StartNew();
+
+            // Önce Windows ayarları, sonra dinleyiciler: arada kapalı porta yönlenen istek kalmasın
+            if (_proxyApplied)
+            {
+                try { SystemProxy.Restore(); } catch { }
+                _proxyApplied = false;
+            }
+
             if (_general != null)
             {
                 try { _general.Stop(); }
@@ -797,12 +794,6 @@ namespace EngelAsici
             {
                 try { _proxy.Stop(); } catch { }
                 _proxy = null;
-            }
-
-            if (_proxyApplied)
-            {
-                try { SystemProxy.Restore(); } catch { }
-                _proxyApplied = false;
             }
 
             if (_winhttpApplied)
@@ -838,15 +829,18 @@ namespace EngelAsici
                         string discord = SelfTest.CheckWithCurl("discord.com", 0);
                         bool okGoogle = google.StartsWith("BAŞARILI");
                         bool okDiscord = discord.StartsWith("BAŞARILI");
+                        string microsoft = SelfTest.CheckWithCurl("login.live.com", 0);
+                        bool okMicrosoft = microsoft.StartsWith("BAŞARILI");
 
-                        message = string.Format("Google: {0}     Discord: {1}",
+                        message = string.Format("Google: {0}   Discord: {1}   Microsoft: {2}",
                             okGoogle ? "çalışıyor ✔" : "başarısız ✘",
-                            okDiscord ? "çalışıyor ✔" : "başarısız ✘");
+                            okDiscord ? "çalışıyor ✔" : "başarısız ✘",
+                            okMicrosoft ? "çalışıyor ✔" : "başarısız ✘");
 
-                        color = okGoogle && okDiscord ? Theme.Good
+                        color = okGoogle && okDiscord && okMicrosoft ? Theme.Good
                                 : (okGoogle ? Theme.Warn : Theme.Danger);
 
-                        Log.Info("Test sonucu: {0} | {1}", google, discord);
+                        Log.Info("Test sonucu: {0} | {1} | {2}", google, discord, microsoft);
                     }
                     else
                     {
@@ -892,7 +886,8 @@ namespace EngelAsici
                 if (Admin.IsElevated)
                 {
                     SystemProxy.ResetWinHttp();
-                    DnsSetup.Restore();
+                    Nrpt.Remove();
+                    DnsSetup.HealStaleDns();
                 }
 
                 DnsSetup.FlushDns();
@@ -1003,7 +998,7 @@ namespace EngelAsici
         private int _watchdogDnsFails;
 
         /// <summary>
-        /// 20 saniyede bir çalışır: yerel DNS yanıt veriyor mu, sistem DNS'i hâlâ bizde mi?
+        /// 20 saniyede bir çalışır: yerel DNS yanıt veriyor mu, sistem PAC'i hâlâ bizde mi?
         /// Bozulma varsa otomatik onarır (internet kesilmesini önler).
         /// </summary>
         private void RunWatchdog()
@@ -1015,9 +1010,6 @@ namespace EngelAsici
 
             try
             {
-                bool pointing = false;
-                try { pointing = DnsSetup.PointingToLoopback(); } catch { }
-
                 // --- Proxy sağlığı: sistem proxy'si bize ayarlı ama proxy çalışmıyorsa geri al
                 try
                 {
@@ -1045,12 +1037,6 @@ namespace EngelAsici
                 if (_general == null || _general.Dns == null)
                 {
                     _watchdogDnsFails = 0;
-                    if (pointing)
-                    {
-                        // Genel mod kapalı ama DNS hâlâ bize ayarlı → internet kesilmesin
-                        Log.Warn("Sağlık kontrolü: sistem DNS'i bize ayarlı ama yerel DNS yok; geri alınıyor.");
-                        try { DnsSetup.Restore(); } catch { }
-                    }
                     return;
                 }
 
@@ -1077,7 +1063,7 @@ namespace EngelAsici
                     catch (Exception ex)
                     {
                         Log.Error("DNS yeniden başlatılamadı ({0}); ayarlar geri alınıyor.", ex.Message);
-                        try { DnsSetup.Restore(); } catch { }
+                        Nrpt.Remove();
                     }
                 }
             }
@@ -1114,7 +1100,7 @@ namespace EngelAsici
             base.OnFormClosing(e);
 
             // Koruma AÇILIRKEN kapatılırsa StopProtection kilitte bekler, sonra tam geri alır.
-            // (Eskiden hiçbir şey yapmadan çıkıyor, DNS 127.0.0.1'de kalıyordu.)
+            // Yol alt süreç kullanmaz; oturum/bilgisayar kapanırken de tamamlanır.
             _closing = true;
             try { _timer.Stop(); } catch { }
             try { StopProtection(); } catch { }

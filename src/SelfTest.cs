@@ -49,6 +49,10 @@ namespace EngelAsici
             Run("15. Boşta bekleyen bağlantı kopmaz (12 sn, proxy)", TestIdleConnectionSurvives);
             Run("16. Seçici DNS yönlendirme + canlılık sondası", TestSelectiveHijack);
             Run("17. Var olmayan ad, diğer adları düşürmez; engel adresi kullanılmaz (internet)", TestNoPoisonFallback);
+            Run("18. Bölünmüş ClientHello'yu reddeden sunucuda yöntem değişir", TestAdaptiveFallback);
+            Run("19. Microsoft oturum açma, record modunda (internet)", TestMicrosoftLogin);
+            Run("20. PAC: Microsoft doğrudan, diğerleri proxy; proxy ölürse DIRECT", TestPac);
+            Run("21. NRPT kuralı yalnızca listedeki adları kapsar", TestNrptNames);
 
             Console.WriteLine();
             Console.WriteLine("=== Sonuç: {0} başarılı, {1} başarısız ===", _passed, _failed);
@@ -1093,6 +1097,117 @@ namespace EngelAsici
                 NetUtil.Forget("gateway.discord.gg");
             }
             return true;
+        }
+
+        /// <summary>Microsoft gibi davranan sunucu: ilk TLS kaydı tam ClientHello değilse susar.</summary>
+        private static bool TestAdaptiveFallback()
+        {
+            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int connections = 0;
+            Thread server = new Thread(delegate()
+            {
+                while (true)
+                {
+                    TcpClient c;
+                    try { c = listener.AcceptTcpClient(); } catch { return; }
+                    Interlocked.Increment(ref connections);
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            NetworkStream s = c.GetStream();
+                            byte[] rec = ReadExactly(s, 5);
+                            byte[] body = ReadExactly(s, (rec[3] << 8) | rec[4]);
+                            int hs = (body[1] << 16) | (body[2] << 8) | body[3];
+                            if (body.Length < hs + 4) { Thread.Sleep(20000); return; }   // bölünmüş: yanıt yok
+                            byte[] ok = Encoding.ASCII.GetBytes("TAMAM");
+                            s.Write(ok, 0, ok.Length);
+                            Thread.Sleep(500);
+                        }
+                        catch { }
+                        finally { c.Close(); }
+                    });
+                }
+            });
+            server.IsBackground = true;
+            server.Start();
+
+            int oldTimeout = Adaptive.ReplyTimeoutMs;
+            Adaptive.ReplyTimeoutMs = 700;
+            Adaptive.Clear();
+            AppConfig cfg = TestConfig();
+            cfg.Mode = "record";
+            try
+            {
+                using (ProxyHandle proxy = new ProxyHandle(cfg))
+                {
+                    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    byte[] hello = BuildClientHello("secici.example");
+                    for (int round = 1; round <= 2; round++)
+                    {
+                        using (TcpClient client = new TcpClient())
+                        {
+                            client.Connect(IPAddress.Loopback, proxy.Port);
+                            NetworkStream ns = client.GetStream();
+                            ns.ReadTimeout = 6000;
+                            byte[] rb = Encoding.ASCII.GetBytes("CONNECT 127.0.0.1:" + port + " HTTP/1.1\r\n\r\n");
+                            ns.Write(rb, 0, rb.Length);
+                            while (ReadStatusLine(ns).Length > 0) { }
+                            ns.Write(hello, 0, hello.Length);
+                            if (Encoding.ASCII.GetString(ReadExactly(ns, 5)) != "TAMAM") return false;
+                        }
+                        Console.WriteLine("    {0}. istek yanıtlandı; sunucuya toplam {1} bağlantı", round, connections);
+                    }
+                }
+                return connections == 3;      // ilk istek 2 deneme, ikincisi öğrenilen yöntemle tek
+            }
+            finally
+            {
+                Adaptive.ReplyTimeoutMs = oldTimeout;
+                Adaptive.Clear();
+                listener.Stop();
+            }
+        }
+
+        private static bool TestMicrosoftLogin()
+        {
+            AppConfig cfg = TestConfig();
+            cfg.Mode = "record";
+            bool all = true;
+            using (ProxyHandle proxy = new ProxyHandle(cfg))
+            {
+                foreach (string host in new string[] { "login.live.com", "login.microsoftonline.com", "graph.microsoft.com" })
+                {
+                    string result = CheckWithCurl(host, proxy.Port);
+                    Console.WriteLine("    {0}", result);
+                    all &= result.StartsWith("BAŞARILI");
+                }
+            }
+            return all;
+        }
+
+        private static bool TestPac()
+        {
+            AppConfig cfg = TestConfig();
+            cfg.DirectDomains = new string[] { "*.ornek.com", "kotu\"];alert(1)//" };
+            string script;
+            using (ProxyHandle proxy = new ProxyHandle(cfg))
+            using (WebClient web = new WebClient())
+            {
+                web.Proxy = null;
+                script = web.DownloadString(Pac.Url(proxy.Port));
+            }
+            return script.Contains("\"live.com\"") && script.Contains("\"ornek.com\"") && !script.Contains("alert") &&
+                   script.Contains("PROXY 127.0.0.1:" + cfg.Port + "; DIRECT") &&
+                   Pac.OwnPort(Pac.Url(8899)) == 8899 && Pac.OwnPort("http://sirket.local/proxy.pac") == 0 &&
+                   DirectDomains.Contains("login.live.com", null) && !DirectDomains.Contains("notlive.com", null);
+        }
+
+        private static bool TestNrptNames()
+        {
+            List<string> names = Nrpt.BuildNames(new string[] { "discord.com", "*.Roblox.com", "discord.com" }, false);
+            return string.Join(",", names.ToArray()) == ".discord.com,discord.com,.roblox.com,roblox.com";
         }
 
         private static bool TestDohPriority()

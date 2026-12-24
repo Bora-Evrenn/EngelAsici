@@ -5,9 +5,9 @@ using System.Threading;
 namespace EngelAsici
 {
     /// <summary>
-    /// Bekçi: ana süreç zorla kapatılırsa (Görev Yöneticisi, antivirüs, çökme) sistem DNS'i ve
-    /// proxy'si 127.0.0.1'de kalır ve internet tamamen gider. Bu küçük yardımcı süreç yalnızca
-    /// ana sürecin bitmesini bekler, kalan ayarları geri alır ve kapanır. Uygulamayı yeniden başlatmaz.
+    /// Bekçi: ana süreç zorla kapatılırsa (Görev Yöneticisi, antivirüs, çökme) PAC adresi ve DNS
+    /// yönlendirme kuralı kalır. İnternet bu hâlde de çalışır, ama engelli siteler hiç çözümlenmez.
+    /// Bu küçük yardımcı süreç ana sürecin bitmesini bekler, kalanları temizler ve kapanır.
     /// </summary>
     internal static class Guard
     {
@@ -48,6 +48,7 @@ namespace EngelAsici
 
                 bool healed = false;
                 try { healed |= SystemProxy.HealStaleProxy(); } catch { }
+                try { healed |= Nrpt.Remove(); } catch { }
                 try { healed |= DnsSetup.HealStaleDns(); } catch { }
                 if (healed) Log.Warn("Bekçi: uygulama beklenmedik şekilde kapandı; internet ayarları geri alındı.");
             }
